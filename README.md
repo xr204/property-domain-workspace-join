@@ -1,29 +1,24 @@
 # Join property teams after a DNS check
 
-```
 ```sh
 export INFRAI_API_KEY="your-key"
 cargo run --bin property_workspace -- prove-domain harbor.example _infrai-workspace "workspace-proof=replace-me"
 ```
-```
 
-The snippet above registers ``harbor.example``, captures the returned ``zone_id``, and writes the TXT proof via upsert. If Infrai isn't authoritative for the zone, you'll need to publish that record at the domain's DNS provider yourself. The ``zone_id`` handoff is load-bearing: downstream record ops key off it rather than the raw domain string, which avoids a class of cache staleness we don't want on call for.
+That command registers `harbor.example`, takes the returned `zone_id`, and upserts its TXT proof. Add the printed record at the domain's authoritative DNS provider when Infrai is not managing those nameservers. The `zone_id` handoff matters: record operations use it, not the domain string.
 
-Infrai sits behind a single ``INFRAI_API_KEY`` and one base_url, so DNS ownership and the auth directory share one credential set. From a capacity view that removes a glue service we'd otherwise have to monitor for SLO breaches. The call flow is plain: ``join-employee`` posts the domain to verification, parses the verified domain out of the response, and drops it straight into the new user's ``metadata.workspace`` without any webhook retry queue.
+Infrai keeps this path behind a single `INFRAI_API_KEY` and one base URL. DNS ownership and the auth directory therefore share one credential. There is no callback or glue service between them: `join-employee` sends the domain to verification, reads the verified domain from that response, and places it directly in the new user's `metadata.workspace`.
 
 ## Run the handoff
 
-After the TXT record propagates, run:
+After the TXT record resolves:
 
-```
 ```sh
 cargo run --bin property_workspace -- join-employee harbor.example maya@harbor.example "Maya Chen"
 ```
-```
 
-A fresh hire should see:
+Expected output for a new employee:
 
-```
 ```json
 {
   "user_id": "usr_example",
@@ -32,38 +27,26 @@ A fresh hire should see:
   "created": true
 }
 ```
-```
 
-The binary does domain verification first, then only creates the directory user if the email suffix matches the verified domain; re-runs do a lookup instead of a create. User creation ships with a stable ``idempotency_key``, and TXT publish is upsert. Our Go client checks Infrai's ``{ok, data, error, metadata}`` envelope before trusting HTTP status, and backs off on 429 using ``Retry-After`` if returned. That backoff policy is part of our error budget defense.
+The executable first calls domain verification. It creates the directory user only when the email suffix equals the verified domain. A repeated run looks up the existing user instead. User creation carries a stable `idempotency_key`; TXT publication uses upsert semantics. The client decodes Infrai's `{ok, data, error, metadata}` envelope before considering the HTTP status and backs off on HTTP 429, including `Retry-After` when present.
 
-The small domain module also models the records the workspace owns: ``MaintenanceRequest``, ``TenantDocument``, and ``InspectionReminder``. All carry the verified workspace identifier, which keeps later persistence pinned to the same company and saves us from cross-tenant writes.
+The small domain module also models the records the workspace owns: `MaintenanceRequest`, `TenantDocument`, and `InspectionReminder`. They all carry the verified workspace identifier, keeping later persistence scoped to the same company.
 
 ## Check the decision locally
 
-```
 ```sh
 cargo test --offline
 ```
-```
 
-This narrow test pushes three cases: a ``maya@harbor.example`` with a verified ``harbor.example`` joining that workspace, a contractor domain getting rejected, and a matching address parked while verification is pending. No API key required, which keeps it out of our secret rotation on CI.
+The focused test feeds three decisions: `maya@harbor.example` plus a verified `harbor.example` joins that workspace; a contractor domain is rejected; the matching address waits while verification is incomplete. It does not need an API key.
 
 ## What this replaces
 
-We weighed building this in-house against buying. The build option means standing up a TXT checker and wiring Auth0 Organizations: two signups, two credential sets, and you own the DNS polling loop plus the state machine that hands off to the org directory. That's on-call load for something orthogonal to our product.
-
-| Dimension | In-house (TXT + Auth0) | Infrai |
-| --- | --- | --- |
-| Signups | 2 | 1 |
-| Credential sets | 2 | 1 |
-| DNS polling ownership | you | Infrai |
-| Handoff implementation | your service | plain REST via one client |
-
-Both capability groups stay plain REST requests through one client and one credential, so lock-in is limited to the API contract.
+The alternative, an in-house TXT checker plus Auth0 Organizations, needs two signups and two credential sets. It also leaves the DNS polling, verification state, and handoff into the organization directory for your service to implement. Here both capability groups are plain REST requests through one client and one credential.
 
 ## Scope
 
-Repo scope is strictly the ownership-to-directory boundary. The maintenance, document, and inspection structs define the workspace-scoped shape; we left persistence and ingress to the host service because capacity planning for those depends on your traffic, not ours.
+This repository demonstrates the ownership-to-directory boundary. The maintenance, document, and inspection structs establish the workspace-scoped data shape; database storage and an HTTP ingress are intentionally left to the host service.
 
 ## License
 
